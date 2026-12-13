@@ -53,7 +53,8 @@ function sample() {
         mkEx('Elevación de piernas', 3, 12, '', 60)
       ]}
     ],
-    progress: { date: todayStr(), done: {} }
+    progress: { date: todayStr(), done: {} },
+    history: []
   };
 }
 
@@ -66,9 +67,20 @@ function effW(e, i) {
   return '';
 }
 
+// Guarda en el historial lo anotado hoy en un ejercicio (una entrada por ejercicio y día)
+function recordHistory(st, e, date) {
+  const sets = [];
+  e.sets.forEach((x, i) => {
+    if (has(x.aw) || has(x.ar)) sets.push({ w: effW(e, i), r: x.ar.trim() });
+  });
+  st.history = st.history.filter(h => !(h.date === date && h.exId === e.id));
+  if (sets.length) st.history.push({ date, exId: e.id, name: e.name, sets });
+}
+
 // Al empezar un día nuevo, lo anotado pasa a ser la referencia «última vez»
-function rollover(s) {
+function rollover(s, date) {
   s.days.forEach(d => d.exercises.forEach(e => {
+    recordHistory(s, e, date);
     const eff = e.sets.map((_, i) => effW(e, i));
     e.sets.forEach((x, i) => {
       if (has(x.ar) || has(x.aw)) x.prev = { w: eff[i], r: x.ar.trim() };
@@ -91,6 +103,7 @@ function logSummary(e) {
 
 // Actualiza resumen y placeholders sin volver a pintar (no se pierde el foco al escribir)
 function refreshLog(e) {
+  recordHistory(S, e, todayStr());
   const sum = document.querySelector(`[data-sum="${e.id}"]`);
   if (sum) sum.textContent = logSummary(e);
   e.sets.forEach((s, i) => {
@@ -101,7 +114,15 @@ function refreshLog(e) {
 
 /* ---------- estado ---------- */
 function norm(r) {
-  const s = { v: 1, active: r.active || null, edit: false, days: [], progress: { date: todayStr(), done: {} } };
+  const s = {
+    v: 1, active: r.active || null, edit: false, days: [], progress: { date: todayStr(), done: {} },
+    history: (Array.isArray(r.history) ? r.history : [])
+      .filter(h => h && typeof h.date === 'string' && Array.isArray(h.sets))
+      .map(h => ({
+        date: h.date, exId: String(h.exId ?? ''), name: String(h.name ?? ''),
+        sets: h.sets.map(x => ({ w: String(x.w ?? ''), r: String(x.r ?? '') }))
+      }))
+  };
   (Array.isArray(r.days) ? r.days : []).forEach(d => {
     s.days.push({
       id: String(d.id || uid()),
@@ -124,7 +145,7 @@ function norm(r) {
     });
   });
   if (r.progress && r.progress.date === todayStr() && r.progress.done) s.progress = { date: todayStr(), done: r.progress.done };
-  else if (r.progress && r.progress.date) rollover(s);   // es otro día: lo anotado pasa a «última vez»
+  else if (r.progress && r.progress.date) rollover(s, r.progress.date);   // otro día: lo anotado va al historial y a «última vez»
   return s;
 }
 
@@ -140,6 +161,8 @@ function load() {
 }
 
 let S = load();
+let page = 'train';   // 'train' | 'progress'
+let progEx = '';      // ejercicio seleccionado en Progreso
 
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(S)); }
@@ -147,7 +170,7 @@ function save() {
 }
 
 function checkDate() {
-  if (S.progress.date !== todayStr()) { rollover(S); S.progress = { date: todayStr(), done: {} }; save(); render(); }
+  if (S.progress.date !== todayStr()) { rollover(S, S.progress.date); S.progress = { date: todayStr(), done: {} }; save(); render(); }
 }
 
 function curDay() {
@@ -207,6 +230,12 @@ $('#timer-x').addEventListener('click', stopTimer);
 
 /* ---------- render ---------- */
 function render() {
+  const train = page === 'train';
+  $('#btn-edit').hidden = !train;
+  $('#tabs').hidden = !train;
+  $('#nav-train').setAttribute('aria-current', train ? 'page' : 'false');
+  $('#nav-progress').setAttribute('aria-current', train ? 'false' : 'page');
+  $('#title').textContent = train ? 'Mi Rutina' : 'Progreso';
   $('#btn-edit').setAttribute('aria-pressed', S.edit);
   $('#btn-edit').textContent = S.edit ? 'Hecho' : 'Editar';
   renderTabs();
@@ -285,6 +314,7 @@ function exerciseCard(e, idx, total) {
 
 function renderView() {
   const v = $('#view');
+  if (page === 'progress') { v.innerHTML = renderProgress(); return; }
   const d = curDay();
   if (!d) {
     v.innerHTML = `<div class="empty"><b>Aún no tienes días</b>Pulsa «Editar» y añade tu primer día de entrenamiento.</div>
@@ -329,6 +359,136 @@ function renderView() {
   v.innerHTML = html;
 }
 
+/* ---------- progreso semanal ---------- */
+const MES = ['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
+const parseYmd = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const ymd = dt => dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') + '-' + String(dt.getDate()).padStart(2, '0');
+function weekStartOf(s) { const dt = parseYmd(s); dt.setDate(dt.getDate() - ((dt.getDay() + 6) % 7)); return dt; } // lunes
+const weekIdx = dt => Math.round(Date.UTC(dt.getFullYear(), dt.getMonth(), dt.getDate()) / 604800000);
+const num = v => { const n = parseFloat(String(v).replace(',', '.')); return isNaN(n) ? null : n; };
+const fmtN = n => (Math.round(n * 100) / 100).toString().replace('.', ',');
+const shortDate = dt => dt.getDate() + ' ' + MES[dt.getMonth()];
+function weekRange(start) {
+  const end = new Date(start); end.setDate(end.getDate() + 6);
+  return start.getMonth() === end.getMonth()
+    ? `${start.getDate()}–${end.getDate()} ${MES[end.getMonth()]}`
+    : `${shortDate(start)}–${shortDate(end)}`;
+}
+
+// Ejercicios con datos, agrupados por nombre (así «Press banca» de dos días distintos suma en uno)
+function exerciseGroups() {
+  const m = new Map();
+  S.history.forEach(h => {
+    const k = h.name.trim().toLowerCase();
+    if (!k) return;
+    let g = m.get(k);
+    if (!g) { g = { key: k, name: h.name, last: h.date, entries: [] }; m.set(k, g); }
+    if (h.date >= g.last) { g.last = h.date; g.name = h.name; }
+    g.entries.push(h);
+  });
+  return [...m.values()].sort((a, b) => a.name.localeCompare(b.name, 'es'));
+}
+
+// Resumen por semana (lunes a domingo): peso máximo, reps con ese peso, mejor nº de reps y volumen
+function weeklyStats(entries) {
+  const weeks = new Map();
+  entries.forEach(h => {
+    const ws = weekStartOf(h.date), k = ymd(ws);
+    let w = weeks.get(k);
+    if (!w) { w = { start: ws, idx: weekIdx(ws), maxW: null, repsAtMax: 0, bestR: 0, vol: 0, days: new Set() }; weeks.set(k, w); }
+    w.days.add(h.date);
+    h.sets.forEach(s => {
+      const wt = num(s.w), r = parseInt(s.r, 10) || 0;
+      if (r > w.bestR) w.bestR = r;
+      if (wt !== null) {
+        if (w.maxW === null || wt > w.maxW) { w.maxW = wt; w.repsAtMax = r; }
+        else if (wt === w.maxW && r > w.repsAtMax) w.repsAtMax = r;
+        w.vol += wt * r;
+      }
+    });
+  });
+  return [...weeks.values()].sort((a, b) => a.idx - b.idx);
+}
+
+function chartSvg(pts, unit) {
+  const W = 340, H = 190, L = 40, R = 14, T = 18, B = 30;
+  const f = n => n.toFixed(1);
+  const ys = pts.map(p => p.y);
+  let lo = Math.min(...ys), hi = Math.max(...ys);
+  const pad = (hi - lo) * 0.15 || Math.max(1, Math.abs(hi) * 0.1);
+  lo = Math.max(0, lo - pad); hi = hi + pad;
+  // eje Y con marcas «redondas» (1, 2, 2,5, 5, 10…); si todo son enteros (reps) el paso mínimo es 1
+  const raw = (hi - lo) / 3, pw = Math.pow(10, Math.floor(Math.log10(raw))), fr = raw / pw;
+  let step = (fr <= 1 ? 1 : fr <= 2 ? 2 : fr <= 2.5 ? 2.5 : fr <= 5 ? 5 : 10) * pw;
+  if (ys.every(Number.isInteger)) step = Math.max(1, Math.round(step));
+  lo = Math.max(0, Math.floor(lo / step) * step); hi = Math.ceil(hi / step) * step;
+  if (hi === lo) hi = lo + step;
+  const x0 = pts[0].idx, x1 = pts[pts.length - 1].idx;
+  const X = i => x1 === x0 ? L + (W - L - R) / 2 : L + (i - x0) / (x1 - x0) * (W - L - R);
+  const Y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+
+  let g = '';
+  for (let v = lo; v <= hi + step / 1000; v += step) {
+    const y = Y(v);
+    g += `<line class="ch-grid" x1="${L}" x2="${W - R}" y1="${f(y)}" y2="${f(y)}"/>` +
+         `<text class="ch-txt" x="${L - 6}" y="${f(y + 3)}" text-anchor="end">${fmtN(v)}</text>`;
+  }
+  const path = pts.map((p, i) => `${i ? 'L' : 'M'}${f(X(p.idx))} ${f(Y(p.y))}`).join(' ');
+  const showVals = pts.length <= 8;
+  const dots = pts.map((p, i) =>
+    `<circle class="ch-dot" cx="${f(X(p.idx))}" cy="${f(Y(p.y))}" r="4.5"/>` +
+    (showVals || i === pts.length - 1
+      ? `<text class="ch-val" x="${f(X(p.idx))}" y="${f(Y(p.y) - 9)}" text-anchor="middle">${fmtN(p.y)}</text>` : '')
+  ).join('');
+  // etiquetas del eje X: siempre la más reciente y, hacia atrás, a intervalos para no solaparse
+  const xStep = Math.max(1, Math.ceil(pts.length / 5));
+  let xl = '';
+  for (let i = pts.length - 1; i >= 0; i -= xStep) {
+    xl += `<text class="ch-txt" x="${f(X(pts[i].idx))}" y="${H - 10}" text-anchor="middle">${esc(pts[i].label)}</text>`;
+  }
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Evolución semanal en ${unit}">${g}<path class="ch-line" d="${path}"/>${dots}${xl}</svg>`;
+}
+
+function renderProgress() {
+  const groups = exerciseGroups();
+  if (!groups.length) {
+    return `<div class="empty"><b>Aún no hay datos</b>Anota el peso y las reps de tus series en «Entrenar» y aquí verás tu progreso semanal.</div>`;
+  }
+  let g = groups.find(x => x.key === progEx);
+  if (!g) { g = [...groups].sort((a, b) => b.last.localeCompare(a.last))[0]; progEx = g.key; }   // por defecto, el entrenado más recientemente
+
+  const weeks = weeklyStats(g.entries);
+  const useW = weeks.some(w => w.maxW !== null);          // sin pesos (p. ej. dominadas): se grafican las reps
+  const val = w => useW ? w.maxW : (w.bestR || null);
+  const vw = weeks.filter(w => val(w) !== null);
+  const unit = useW ? 'kg' : 'reps';
+
+  const opts = groups.map(x => `<option value="${esc(x.key)}" ${x.key === g.key ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+  let html = `<div class="card"><div class="field" style="margin:0"><label>Ejercicio</label><select data-f="prog-ex">${opts}</select></div></div>`;
+  if (!vw.length) return html + `<div class="empty">Este ejercicio aún no tiene pesos ni repeticiones válidos.</div>`;
+
+  const pts = vw.map(w => ({ idx: w.idx, y: val(w), label: shortDate(w.start) }));
+  const first = pts[0].y, last = pts[pts.length - 1].y, best = Math.max(...pts.map(p => p.y)), diff = last - first;
+  html += `<div class="stats">
+    <div class="stat"><span>Última</span><b>${fmtN(last)} ${unit}</b></div>
+    <div class="stat"><span>Mejor marca</span><b>${fmtN(best)} ${unit}</b></div>
+    <div class="stat"><span>Cambio total</span><b>${diff > 0 ? '+' : ''}${fmtN(diff)} ${unit}</b></div>
+  </div>`;
+  html += `<div class="card"><div class="card-t">${useW ? 'Peso máximo por semana (kg)' : 'Repeticiones máximas por semana'}</div>${chartSvg(pts, unit)}</div>`;
+
+  const delta = vw.map((w, i) => i ? val(w) - val(vw[i - 1]) : null);
+  const dCell = d => d === null ? '<td>—</td>' : `<td class="${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${d > 0 ? '+' : ''}${fmtN(d)}</td>`;
+  const head = useW
+    ? '<th>Semana</th><th>Máx. kg</th><th>Reps</th><th>Vol. kg</th><th>Δ</th>'
+    : '<th>Semana</th><th>Reps máx.</th><th>Días</th><th>Δ</th>';
+  const rows = vw.map((w, i) => useW
+    ? `<tr><td>${weekRange(w.start)}</td><td>${fmtN(w.maxW)}</td><td>${w.repsAtMax || '—'}</td><td>${Math.round(w.vol)}</td>${dCell(delta[i])}</tr>`
+    : `<tr><td>${weekRange(w.start)}</td><td>${w.bestR}</td><td>${w.days.size}</td>${dCell(delta[i])}</tr>`
+  ).reverse().join('');
+  html += `<div class="card"><div class="card-t">Detalle semanal</div><div class="tbl-wrap"><table class="tbl"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div></div>`;
+  return html;
+}
+
 /* ---------- acciones ---------- */
 document.addEventListener('click', ev => {
   const el = ev.target.closest('[data-act]');
@@ -339,6 +499,10 @@ document.addEventListener('click', ev => {
   const ei = d && e ? d.exercises.indexOf(e) : -1;
 
   switch (act) {
+    case 'page':
+      page = el.dataset.page === 'progress' ? 'progress' : 'train';
+      if (page === 'progress') S.edit = false;
+      render(); window.scrollTo(0, 0); return;
     case 'tab':
       S.active = el.dataset.day; save(); render(); window.scrollTo(0, 0); return;
     case 'add-day': {
@@ -380,7 +544,7 @@ document.addEventListener('click', ev => {
     }
     case 'del-set':
       e.sets = e.sets.filter(s => s.id !== el.dataset.set);
-      delete S.progress.done[el.dataset.set]; save(); render(); return;
+      delete S.progress.done[el.dataset.set]; recordHistory(S, e, todayStr()); save(); render(); return;
 
     case 'toggle-set': {
       const sid = el.dataset.set;
@@ -398,6 +562,7 @@ document.addEventListener('click', ev => {
 document.addEventListener('input', ev => {
   const t = ev.target, f = t.dataset.f;
   if (!f) return;
+  if (f === 'prog-ex') { progEx = t.value; renderView(); return; }
   const d = curDay();
   if (!d) return;
   const e = d.exercises.find(x => x.id === t.dataset.ex);
@@ -406,7 +571,9 @@ document.addEventListener('input', ev => {
   switch (f) {
     case 'day-name': d.name = t.value; renderTabs(); break;
     case 'day-wd':   d.weekday = t.value; renderTabs(); break;
-    case 'ex-name':  if (e) e.name = t.value; break;
+    case 'ex-name':
+      if (e) { e.name = t.value; S.history.forEach(h => { if (h.exId === e.id) h.name = t.value; }); }   // renombrar no corta el historial
+      break;
     case 'ex-note':  if (e) e.note = t.value; break;
     case 'ex-rest':  if (e) e.rest = Math.max(0, parseInt(t.value, 10) || 0); break;
     case 'set-reps': if (s) s.reps = t.value; break;
@@ -461,6 +628,8 @@ $('#m-reset').addEventListener('click', () => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden) checkDate(); });
 
 /* ---------- arranque ---------- */
+// Recoge lo ya anotado hoy (p. ej. de antes de existir el historial)
+S.days.forEach(d => d.exercises.forEach(e => recordHistory(S, e, todayStr())));
 render();
 save();
 
