@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+<title>Mi Rutina Gym</title>
+</head>
+<body>
+<header class="topbar">
+  <h1 id="title">Mi Rutina</h1>
+  <div class="top-actions">
+    <button id="btn-edit" class="chip" aria-pressed="false">Editar</button>
+    <button id="btn-menu" class="icon-btn" aria-label="Menú">⋯</button>
+  </div>
+</header>
+
+<nav id="tabs" class="tabs" aria-label="Días de entrenamiento"></nav>
+
+<main id="view"></main>
+
+<div id="menu" class="sheet hidden" role="dialog" aria-label="Opciones">
+  <div class="sheet-card">
+    <button id="m-export">Exportar copia (JSON)</button>
+    <button id="m-import">Importar copia</button>
+    <button id="m-reset" class="danger">Restablecer rutina de ejemplo</button>
+    <button id="m-close" class="ghost">Cerrar</button>
+  </div>
+  <input type="file" id="file-in" accept="application/json" hidden>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
