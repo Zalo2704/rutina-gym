@@ -1,4 +1,4 @@
-const CACHE = 'gym-pwa-v3';
+const CACHE = 'gym-pwa-v4';
 const ASSETS = [
   './',
   './index.html',
@@ -21,6 +21,45 @@ self.addEventListener('activate', e => {
       .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
       .then(() => self.clients.claim())
   );
+});
+
+// Aviso de fin de descanso. La página le envía los milisegundos y, si para entonces la app no está
+// a la vista, muestra una notificación que vibra. waitUntil mantiene vivo el service worker mientras
+// espera (los navegadores lo permiten unos minutos como máximo).
+let rest = null;
+function cancelRest() { if (rest) { clearTimeout(rest.timer); rest.done(); rest = null; } }
+
+self.addEventListener('message', e => {
+  const d = e.data || {};
+  if (d.type === 'rest-cancel') { cancelRest(); return; }
+  if (d.type !== 'rest-start') return;
+  cancelRest();
+  const ms = Math.min(Math.max(0, d.ms | 0), 290000);
+  e.waitUntil(new Promise(done => {
+    const timer = setTimeout(async () => {
+      rest = null;
+      try {
+        const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        if (!wins.some(c => c.visibilityState === 'visible')) {
+          await self.registration.showNotification(d.title || '¡Descanso terminado!', {
+            body: d.body || 'Toca para volver a tu rutina',
+            icon: 'icons/icon-192.png', badge: 'icons/icon-192.png',
+            tag: 'rest-timer', renotify: true,
+            vibrate: [300, 150, 300, 150, 300]
+          });
+        }
+      } catch (_) { /* sin permiso de notificaciones: no se puede avisar */ }
+      done();
+    }, ms);
+    rest = { timer, done };
+  }));
+});
+
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(wins =>
+    wins.length ? wins[0].focus() : self.clients.openWindow('./')
+  ));
 });
 
 // Cache primero; si no está, red; y si falla, la página principal (modo offline)

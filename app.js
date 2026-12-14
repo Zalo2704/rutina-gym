@@ -12,11 +12,12 @@ const todayStr = () => {
 };
 
 /* ---------- datos de ejemplo ---------- */
-const mkSets = (n, reps, w = '') => Array.from({ length: n }, () => ({
-  id: uid(), reps: String(reps), aw: '', ar: '',
+const mkSets = (n, w = '') => Array.from({ length: n }, () => ({
+  id: uid(), aw: '', ar: '', au: false,      // au: el peso se rellenó solo (copiado de la serie anterior)
   prev: w !== '' ? { w: String(w), r: '' } : null
 }));
-const mkEx = (name, n, reps, w = '', rest = 90, note = '') => ({ id: uid(), name, note, rest, sets: mkSets(n, reps, w) });
+const mkEx = (name, n, reps, w = '', rest = 90, note = '') =>
+  ({ id: uid(), name, note, rest, reps: String(reps), sets: mkSets(n, w) });
 
 function sample() {
   return {
@@ -67,11 +68,14 @@ function effW(e, i) {
   return '';
 }
 
+// Una serie cuenta como «hecha» si tiene reps, o un peso escrito a mano (no el copiado automáticamente)
+const touched = x => has(x.ar) || (has(x.aw) && !x.au);
+
 // Guarda en el historial lo anotado hoy en un ejercicio (una entrada por ejercicio y día)
 function recordHistory(st, e, date) {
   const sets = [];
   e.sets.forEach((x, i) => {
-    if (has(x.aw) || has(x.ar)) sets.push({ w: effW(e, i), r: x.ar.trim() });
+    if (touched(x)) sets.push({ w: effW(e, i), r: x.ar.trim() });
   });
   st.history = st.history.filter(h => !(h.date === date && h.exId === e.id));
   if (sets.length) st.history.push({ date, exId: e.id, name: e.name, sets });
@@ -83,8 +87,8 @@ function rollover(s, date) {
     recordHistory(s, e, date);
     const eff = e.sets.map((_, i) => effW(e, i));
     e.sets.forEach((x, i) => {
-      if (has(x.ar) || has(x.aw)) x.prev = { w: eff[i], r: x.ar.trim() };
-      x.aw = ''; x.ar = '';
+      if (touched(x)) x.prev = { w: eff[i], r: x.ar.trim() };
+      x.aw = ''; x.ar = ''; x.au = false;
     });
   }));
 }
@@ -94,7 +98,7 @@ function logSummary(e) {
   const out = [];
   let cur = null;
   e.sets.forEach((x, i) => {
-    if (!has(x.ar) && !has(x.aw)) return;
+    if (!touched(x)) return;
     const w = effW(e, i), r = has(x.ar) ? x.ar.trim() : '?';
     if (cur && cur.w === w) cur.r.push(r); else { cur = { w, r: [r] }; out.push(cur); }
   });
@@ -110,6 +114,18 @@ function refreshLog(e) {
     const inp = document.querySelector(`[data-f="set-aw"][data-set="${s.id}"]`);
     if (inp) inp.placeholder = (i > 0 && effW(e, i - 1)) || (s.prev && s.prev.w) || '—';
   });
+}
+
+// Al escribir un peso en una serie, se copia a las siguientes que estén vacías o rellenadas
+// automáticamente; se detiene en la primera que hayas escrito tú a mano.
+function propagateWeight(e, s) {
+  for (let j = e.sets.indexOf(s) + 1; j < e.sets.length; j++) {
+    const x = e.sets[j];
+    if (has(x.aw) && !x.au) break;
+    x.aw = s.aw; x.au = true;
+    const inp = document.querySelector(`[data-f="set-aw"][data-set="${x.id}"]`);
+    if (inp) inp.value = x.aw;
+  }
 }
 
 /* ---------- estado ---------- */
@@ -128,20 +144,26 @@ function norm(r) {
       id: String(d.id || uid()),
       name: String(d.name ?? 'Día'),
       weekday: d.weekday === '' || d.weekday == null ? '' : String(d.weekday),
-      exercises: (Array.isArray(d.exercises) ? d.exercises : []).map(e => ({
-        id: String(e.id || uid()),
-        name: String(e.name ?? 'Ejercicio'),
-        note: String(e.note ?? ''),
-        rest: Math.max(0, parseInt(e.rest, 10) || 0),
-        sets: (Array.isArray(e.sets) ? e.sets : []).map(x => ({
-          id: String(x.id || uid()),
-          reps: String(x.reps ?? ''),
-          aw: String(x.aw ?? ''),
-          ar: String(x.ar ?? ''),
-          prev: x.prev ? { w: String(x.prev.w ?? ''), r: String(x.prev.r ?? '') }
-              : (x.weight ? { w: String(x.weight), r: '' } : null)   // migra datos de la versión anterior
-        }))
-      }))
+      exercises: (Array.isArray(d.exercises) ? d.exercises : []).map(e => {
+        const raw = Array.isArray(e.sets) ? e.sets : [];
+        return {
+          id: String(e.id || uid()),
+          name: String(e.name ?? 'Ejercicio'),
+          note: String(e.note ?? ''),
+          rest: Math.max(0, parseInt(e.rest, 10) || 0),
+          // Reps objetivo: ahora una sola por ejercicio. Si venían por serie, se juntan los valores distintos.
+          reps: e.reps != null ? String(e.reps)
+              : [...new Set(raw.map(x => String(x.reps ?? '').trim()).filter(Boolean))].join(' / '),
+          sets: raw.map(x => ({
+            id: String(x.id || uid()),
+            aw: String(x.aw ?? ''),
+            ar: String(x.ar ?? ''),
+            au: !!x.au,
+            prev: x.prev ? { w: String(x.prev.w ?? ''), r: String(x.prev.r ?? '') }
+                : (x.weight ? { w: String(x.weight), r: '' } : null)   // migra datos de versiones anteriores
+          }))
+        };
+      })
     });
   });
   if (r.progress && r.progress.date === todayStr() && r.progress.done) s.progress = { date: todayStr(), done: r.progress.done };
@@ -200,31 +222,101 @@ function toast(msg) {
 }
 
 /* ---------- temporizador de descanso ---------- */
-let tEnd = 0, tInt = null;
+// Con la app a la vista: cuenta atrás + vibración + pitidos.
+// Con la app en segundo plano (otra app abierta o pantalla apagada): el navegador congela la página,
+// así que el aviso lo da el service worker con una notificación que vibra (ver sw.js).
+const TKEY = 'gym-pwa-timer';
+let tEnd = 0, tInt = null, audioCtx = null;
 const timerEl = document.createElement('div');
 timerEl.className = 'timer hidden';
 timerEl.innerHTML = '<span>⏱ <b id="timer-t">0:00</b></span><button id="timer-x" aria-label="Parar">✕</button>';
 document.body.appendChild(timerEl);
 const fmt = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 
-function startTimer(sec) {
+function swSend(msg) {
+  try {
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.ready.then(reg => { if (reg.active) reg.active.postMessage(msg); }).catch(() => {});
+  } catch (_) {}
+}
+
+// El audio solo puede arrancar tras un toque del usuario: se prepara al marcar la serie
+function unlockAudio() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = audioCtx || new AC();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch (_) {}
+}
+function beep() {
+  if (!audioCtx) return;
+  try {
+    const t0 = audioCtx.currentTime;
+    [0, 0.25, 0.5].forEach(o => {
+      const osc = audioCtx.createOscillator(), g = audioCtx.createGain();
+      osc.frequency.value = 880; osc.connect(g); g.connect(audioCtx.destination);
+      g.gain.setValueAtTime(0.0001, t0 + o);
+      g.gain.exponentialRampToValueAtTime(0.4, t0 + o + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + o + 0.18);
+      osc.start(t0 + o); osc.stop(t0 + o + 0.2);
+    });
+  } catch (_) {}
+}
+
+// Permiso de notificaciones: se pide al marcar la primera serie (hace falta un toque del usuario)
+function askNotify() {
+  try { if (typeof Notification !== 'undefined' && Notification.permission === 'default') Notification.requestPermission(); } catch (_) {}
+}
+
+function startTimer(sec, name) {
   if (!sec) return;
   tEnd = Date.now() + sec * 1000;
+  try { localStorage.setItem(TKEY, String(tEnd)); } catch (_) {}
+  unlockAudio(); askNotify();
+  swSend({ type: 'rest-start', ms: sec * 1000, title: '¡Descanso terminado!', body: name ? 'Toca para seguir con ' + name : 'Toca para volver a tu rutina' });
   timerEl.classList.remove('hidden');
   clearInterval(tInt);
   tInt = setInterval(tick, 250);
   tick();
 }
-function stopTimer() { clearInterval(tInt); timerEl.classList.add('hidden'); }
+
+function stopTimer() {                       // el usuario lo para a mano
+  clearInterval(tInt); tInt = null;
+  timerEl.classList.add('hidden');
+  try { localStorage.removeItem(TKEY); } catch (_) {}
+  swSend({ type: 'rest-cancel' });
+}
+
 function tick() {
   const left = Math.ceil((tEnd - Date.now()) / 1000);
-  if (left <= 0) {
-    stopTimer();
-    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  if (left > 0) { $('#timer-t').textContent = fmt(left); return; }
+  clearInterval(tInt); tInt = null;
+  timerEl.classList.add('hidden');
+  if (!document.hidden) {                    // a la vista: avisamos aquí y el service worker no repite
+    try { localStorage.removeItem(TKEY); } catch (_) {}
+    swSend({ type: 'rest-cancel' });
+    if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 300]);
+    beep();
     toast('¡Descanso terminado!');
-    return;
+  }                                          // en segundo plano: avisa el service worker; al volver se limpia en restoreTimer
+}
+
+// Al volver a la app (o al abrirla de nuevo) se retoma la cuenta atrás con la hora de fin guardada
+function restoreTimer() {
+  let end = 0;
+  try { end = parseInt(localStorage.getItem(TKEY), 10) || 0; } catch (_) {}
+  if (!end) return;
+  const left = end - Date.now();
+  if (left > 0) {
+    tEnd = end;
+    timerEl.classList.remove('hidden');
+    if (!tInt) tInt = setInterval(tick, 250);
+    tick();
+  } else {
+    try { localStorage.removeItem(TKEY); } catch (_) {}
+    if (left > -120000) toast('¡Descanso terminado!');
   }
-  $('#timer-t').textContent = fmt(left);
 }
 $('#timer-x').addEventListener('click', stopTimer);
 
@@ -252,35 +344,25 @@ function renderTabs() {
     (S.edit ? '<button class="tab add" data-act="add-day">+ Día</button>' : '');
 }
 
+// Filas de las series: lo que has hecho (peso y reps). El objetivo se ve en la cabecera del ejercicio.
 function setGrid(e) {
   const id = esc(e.id);
-
-  // Edición: solo se define el objetivo de cada serie
-  if (S.edit) {
-    const rows = e.sets.map((s, i) => `<div class="setn">${i + 1}</div>
-      <input type="text" data-f="set-reps" data-ex="${id}" data-set="${esc(s.id)}" value="${esc(s.reps)}" placeholder="Ej. 4-6" aria-label="Repeticiones objetivo serie ${i + 1}">
-      <button class="mini del" data-act="del-set" data-ex="${id}" data-set="${esc(s.id)}" aria-label="Quitar serie ${i + 1}">✕</button>`).join('');
-    return `<div class="sets plan"><div class="hd">Serie</div><div class="hd">Reps objetivo</div><div class="hd"></div>${rows}</div>`;
-  }
-
-  // Entrenamiento: objetivo + lo que has hecho (peso y reps) en cada serie
   const rows = e.sets.map((s, i) => {
     const done = !!S.progress.done[s.id];
     const wPh = (i > 0 && effW(e, i - 1)) || (s.prev && s.prev.w) || '—';
     const rPh = (s.prev && s.prev.r) || '—';
     return `<div class="setn">${i + 1}</div>
-      <div class="tgt">${esc(s.reps) || '—'}</div>
       <input type="text" inputmode="decimal" data-f="set-aw" data-ex="${id}" data-set="${esc(s.id)}" value="${esc(s.aw)}" placeholder="${esc(wPh)}" aria-label="Peso levantado serie ${i + 1}">
       <input type="text" inputmode="numeric" data-f="set-ar" data-ex="${id}" data-set="${esc(s.id)}" value="${esc(s.ar)}" placeholder="${esc(rPh)}" aria-label="Repeticiones hechas serie ${i + 1}">
       <button class="check ${done ? 'done' : ''}" data-act="toggle-set" data-ex="${id}" data-set="${esc(s.id)}" aria-label="Serie ${i + 1} hecha">${done ? '✓' : ''}</button>`;
   }).join('');
-  return `<div class="sets log"><div class="hd">Serie</div><div class="hd">Objetivo</div><div class="hd">Kg</div><div class="hd">Reps</div><div class="hd">✓</div>${rows}</div>`;
+  return `<div class="sets log"><div class="hd">Serie</div><div class="hd">Kg</div><div class="hd">Reps</div><div class="hd">✓</div>${rows}</div>`;
 }
 
 function exerciseCard(e, idx, total) {
   const id = esc(e.id);
-  // Objetivo resumido: «4-6 reps» (o «4-6 / 8 reps» si varía por serie)
-  const tgRaw = [...new Set(e.sets.map(s => s.reps.trim()).filter(Boolean))].join(' / ');
+  // Objetivo para la cabecera: «4-6 reps» (si es solo números/rangos se añade «reps»)
+  const tgRaw = e.reps.trim();
   const tg = tgRaw && /^[\d\s\-–/]+$/.test(tgRaw) ? tgRaw + ' reps' : tgRaw;
   if (S.edit) {
     return `<div class="card">
@@ -293,12 +375,17 @@ function exerciseCard(e, idx, total) {
           <button class="mini del" data-act="del-ex" data-ex="${id}" aria-label="Eliminar ejercicio">🗑</button>
         </div>
       </div>
-      <div class="grid3" style="margin-top:10px;grid-template-columns:2fr 1fr">
-        <div class="field"><label>Nota</label><input type="text" data-f="ex-note" data-ex="${id}" value="${esc(e.note)}" placeholder="Opcional"></div>
+      <div class="grid3" style="margin-top:10px;grid-template-columns:1fr 1fr">
+        <div class="field"><label>Reps objetivo</label><input type="text" data-f="ex-reps" data-ex="${id}" value="${esc(e.reps)}" placeholder="Ej. 4-6"></div>
         <div class="field"><label>Descanso (s)</label><input type="number" min="0" step="5" inputmode="numeric" data-f="ex-rest" data-ex="${id}" value="${esc(e.rest)}"></div>
       </div>
-      ${setGrid(e)}
-      <div class="row-actions"><button class="btn sec small" data-act="add-set" data-ex="${id}">+ Serie</button></div>
+      <div class="field"><label>Series</label>
+        <div class="stepper">
+          <button class="mini" data-act="set-dec" data-ex="${id}" ${e.sets.length <= 1 ? 'disabled' : ''} aria-label="Quitar una serie">−</button>
+          <b>${e.sets.length}</b>
+          <button class="mini" data-act="add-set" data-ex="${id}" aria-label="Añadir una serie">+</button>
+        </div></div>
+      <div class="field" style="margin-bottom:0"><label>Nota</label><input type="text" data-f="ex-note" data-ex="${id}" value="${esc(e.note)}" placeholder="Opcional"></div>
     </div>`;
   }
   return `<div class="card">
@@ -344,7 +431,7 @@ function renderView() {
     const pct = total ? Math.round(done / total * 100) : 0;
     html += `<div class="day-head"><h2>${esc(d.name)}</h2><span class="day-meta">${done}/${total} series</span></div>
       <div class="progress" aria-hidden="true"><i style="width:${pct}%"></i></div>
-      <p class="hint">Anota el peso y las reps que haces en cada serie. Si no cambias de peso, deja el Kg vacío: se usa el de la serie anterior.</p>`;
+      <p class="hint">Anota el peso y las reps de cada serie. El peso que escribas se copia a las series siguientes; si cambia, modifícalo en esa serie.</p>`;
   }
 
   if (!d.exercises.length) {
@@ -518,7 +605,7 @@ document.addEventListener('click', ev => {
     case 'dup-day': {
       const c = JSON.parse(JSON.stringify(d));
       c.id = uid(); c.name = d.name + ' (copia)'; c.weekday = '';
-      c.exercises.forEach(x => { x.id = uid(); x.sets.forEach(s => { s.id = uid(); s.aw = ''; s.ar = ''; }); });
+      c.exercises.forEach(x => { x.id = uid(); x.sets.forEach(s => { s.id = uid(); s.aw = ''; s.ar = ''; s.au = false; }); });
       S.days.splice(S.days.indexOf(d) + 1, 0, c); S.active = c.id; save(); render(); return;
     }
     case 'day-left':  move(S.days, S.days.indexOf(d), -1); save(); render(); return;
@@ -539,17 +626,19 @@ document.addEventListener('click', ev => {
 
     case 'add-set': {
       const last = e.sets[e.sets.length - 1];
-      e.sets.push({ id: uid(), reps: last ? last.reps : '10', aw: '', ar: '', prev: last && last.prev ? { ...last.prev } : null });
+      e.sets.push({ id: uid(), aw: '', ar: '', au: false, prev: last && last.prev ? { ...last.prev } : null });
       save(); render(); return;
     }
-    case 'del-set':
-      e.sets = e.sets.filter(s => s.id !== el.dataset.set);
-      delete S.progress.done[el.dataset.set]; recordHistory(S, e, todayStr()); save(); render(); return;
+    case 'set-dec': {                      // quita la última serie
+      if (e.sets.length <= 1) return;
+      const gone = e.sets.pop();
+      delete S.progress.done[gone.id]; recordHistory(S, e, todayStr()); save(); render(); return;
+    }
 
     case 'toggle-set': {
       const sid = el.dataset.set;
       if (S.progress.done[sid]) delete S.progress.done[sid];
-      else { S.progress.done[sid] = true; startTimer(e.rest); }
+      else { S.progress.done[sid] = true; startTimer(e.rest, e.name); }
       save(); render(); return;
     }
     case 'reset-day':
@@ -576,8 +665,8 @@ document.addEventListener('input', ev => {
       break;
     case 'ex-note':  if (e) e.note = t.value; break;
     case 'ex-rest':  if (e) e.rest = Math.max(0, parseInt(t.value, 10) || 0); break;
-    case 'set-reps': if (s) s.reps = t.value; break;
-    case 'set-aw': if (s) { s.aw = t.value; refreshLog(e); } break;
+    case 'ex-reps':  if (e) e.reps = t.value; break;
+    case 'set-aw': if (s) { s.aw = t.value; s.au = false; propagateWeight(e, s); refreshLog(e); } break;
     case 'set-ar': if (s) { s.ar = t.value; refreshLog(e); } break;
   }
   save();
@@ -625,13 +714,23 @@ $('#m-reset').addEventListener('click', () => {
   $('#menu').classList.add('hidden');
 });
 
-document.addEventListener('visibilitychange', () => { if (!document.hidden) checkDate(); });
+$('#m-notify').addEventListener('click', () => {
+  if (typeof Notification === 'undefined') { toast('Este navegador no admite notificaciones'); return; }
+  if (Notification.permission === 'granted') { toast('Los avisos del descanso ya están activados'); return; }
+  if (Notification.permission === 'denied') { toast('Están bloqueados: actívalos en los ajustes del sitio'); return; }
+  try {
+    Promise.resolve(Notification.requestPermission()).then(p => toast(p === 'granted' ? 'Avisos activados' : 'No se activaron los avisos'));
+  } catch (_) {}
+});
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { checkDate(); restoreTimer(); } });
 
 /* ---------- arranque ---------- */
 // Recoge lo ya anotado hoy (p. ej. de antes de existir el historial)
 S.days.forEach(d => d.exercises.forEach(e => recordHistory(S, e, todayStr())));
 render();
 save();
+restoreTimer();
 
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));

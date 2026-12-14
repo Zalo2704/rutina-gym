@@ -43,10 +43,11 @@ main{padding:4px 16px 16px;max-width:720px;margin:0 auto}
 
 .sets{display:grid;grid-template-columns:34px 1fr 1fr 44px;gap:8px;align-items:center}
 .sets .hd{font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);text-align:center}
-.sets.log{grid-template-columns:30px .8fr 1fr 1fr 44px}
-.sets.plan{grid-template-columns:34px 1fr 44px}
+.sets.log{grid-template-columns:34px 1fr 1fr 44px}
 .sets input::placeholder{color:var(--muted);opacity:.55}
-.tgt{text-align:center;color:var(--muted);font-weight:600;font-size:.95rem}
+.stepper{display:flex;align-items:center;gap:14px}
+.stepper b{min-width:28px;text-align:center;font-size:1.15rem}
+.stepper .mini{width:40px;height:40px;font-size:1.3rem;line-height:1}
 .ex-log{margin-top:10px;padding:8px 10px;border-radius:10px;background:var(--card2);font-size:.9rem;font-weight:600}
 .ex-log:empty{display:none}
 .ex-log::before{content:"Hoy: ";color:var(--muted);font-weight:500}
